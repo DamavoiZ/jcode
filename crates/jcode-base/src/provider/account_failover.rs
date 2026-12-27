@@ -36,6 +36,36 @@ impl super::MultiProvider {
             _ => Self::provider_key(provider),
         }
     }
+
+    /// Route identity for cooldown scoping inside a shared provider slot.
+    ///
+    /// `ActiveProvider::OpenRouter` serves the aggregator, named profiles,
+    /// built-in OpenAI-compatible profiles, Azure and Jcode Subscription. A
+    /// failure on one endpoint must not mark the whole slot unavailable for
+    /// the others, so key the cooldown by the active runtime's route identity.
+    pub(super) fn provider_runtime_cooldown_label(
+        &self,
+        provider: ActiveProvider,
+    ) -> Option<String> {
+        if provider != ActiveProvider::OpenRouter {
+            return None;
+        }
+        let runtime = self.openrouter_provider()?;
+        let Some((label, api_method, _api_base)) = runtime.direct_openai_compatible_route_parts()
+        else {
+            return Some("openrouter".to_string());
+        };
+        if let Some(profile_id) = api_method.strip_prefix("openai-compatible:") {
+            let profile_id = profile_id.trim();
+            if !profile_id.is_empty() {
+                return Some(profile_id.to_string());
+            }
+        }
+        if api_method == "openrouter" && label.eq_ignore_ascii_case("Azure OpenAI") {
+            return Some("azure-openai".to_string());
+        }
+        Some(api_method)
+    }
 }
 
 pub(super) fn multi_account_provider_kind(

@@ -2714,6 +2714,60 @@ fn runtime_display_name_for_profile_runtime_instance() {
 }
 
 #[test]
+fn openrouter_runtime_pins_auth_config_at_construction() {
+    let _lock = ENV_LOCK.lock();
+    let temp = TempDir::new().expect("create temp home");
+    let jcode_home = temp.path().join("jcode-home");
+    let _jcode_home = EnvVarGuard::set("JCODE_HOME", &jcode_home);
+    let _home = EnvVarGuard::set("HOME", temp.path());
+    let _appdata = EnvVarGuard::set("APPDATA", temp.path().join("AppData").join("Roaming"));
+    let _env = isolate_openrouter_autodetect_env();
+    let _openrouter_key = EnvVarGuard::set("OPENROUTER_API_KEY", "openrouter-test-key");
+
+    let openrouter = OpenRouterProvider::new().expect("build OpenRouter runtime");
+    let auth = (openrouter.auth)().expect("resolve OpenRouter auth");
+    match auth {
+        ProviderAuth::AuthorizationBearer { token, label } => {
+            assert_eq!(token, "openrouter-test-key");
+            assert_eq!(label, "OPENROUTER_API_KEY");
+        }
+        other => panic!("unexpected OpenRouter auth: {other:?}"),
+    }
+
+    // Another provider on the shared slot rewrites the process-global env.
+    let _base = EnvVarGuard::set("JCODE_OPENROUTER_API_BASE", "https://api.routerplus.com/v1");
+    let _key_name = EnvVarGuard::set(
+        "JCODE_OPENROUTER_API_KEY_NAME",
+        "JCODE_PROVIDER_ROUTERPLUS_API_KEY",
+    );
+    let _env_file = EnvVarGuard::set("JCODE_OPENROUTER_ENV_FILE", "provider-routerplus.env");
+    let _provider_features = EnvVarGuard::set("JCODE_OPENROUTER_PROVIDER_FEATURES", "0");
+    let _routerplus_key =
+        EnvVarGuard::set("JCODE_PROVIDER_ROUTERPLUS_API_KEY", "routerplus-test-key");
+
+    // The existing OpenRouter runtime keeps its own credentials.
+    let auth = (openrouter.auth)().expect("resolve OpenRouter auth after env change");
+    match auth {
+        ProviderAuth::AuthorizationBearer { token, label } => {
+            assert_eq!(token, "openrouter-test-key");
+            assert_eq!(label, "OPENROUTER_API_KEY");
+        }
+        other => panic!("unexpected OpenRouter auth after env change: {other:?}"),
+    }
+
+    // A runtime constructed now snapshots the newly active provider instead.
+    let routerplus = OpenRouterProvider::new().expect("build routerplus runtime");
+    let auth = (routerplus.auth)().expect("resolve routerplus auth");
+    match auth {
+        ProviderAuth::AuthorizationBearer { token, label } => {
+            assert_eq!(token, "routerplus-test-key");
+            assert_eq!(label, "JCODE_PROVIDER_ROUTERPLUS_API_KEY");
+        }
+        other => panic!("unexpected routerplus auth: {other:?}"),
+    }
+}
+
+#[test]
 fn jcode_subscription_runtime_has_explicit_display_and_route_identity() {
     let _lock = ENV_LOCK.lock();
     let temp = TempDir::new().expect("create temp home");

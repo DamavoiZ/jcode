@@ -317,6 +317,101 @@ fn configured_allow_no_auth() -> bool {
         .unwrap_or(false)
 }
 
+/// Environment-derived auth settings captured when a runtime is constructed.
+///
+/// The `JCODE_OPENROUTER_*` variables are process-global and shared by every
+/// OpenAI-compatible provider (OpenRouter, named profiles, built-in profiles,
+/// Azure, Jcode Subscription). Resolving them again on each request let one
+/// provider's activation rewrite another runtime's key name or env file, so an
+/// OpenRouter request could be sent with a named profile's API key. Snapshot
+/// them at construction, like the named-profile runtime already does.
+#[derive(Debug, Clone)]
+struct AuthConfig {
+    dynamic_bearer_provider: Option<String>,
+    allow_no_auth: bool,
+    key_name: String,
+    env_file: String,
+    auth_header_mode: AuthHeaderMode,
+    auth_header_name: HeaderName,
+}
+
+impl AuthConfig {
+    fn from_env() -> Self {
+        Self {
+            dynamic_bearer_provider: configured_dynamic_bearer_provider(),
+            allow_no_auth: configured_allow_no_auth(),
+            key_name: configured_api_key_name(),
+            env_file: configured_env_file_name(),
+            auth_header_mode: configured_auth_header_mode(),
+            auth_header_name: configured_auth_header_name(),
+        }
+    }
+
+    fn api_key(&self) -> Option<String> {
+        jcode_base::provider_catalog::load_runtime_api_key(&self.key_name, &self.env_file)
+    }
+
+    fn resolve(&self) -> Result<ProviderAuth> {
+        if let Some(provider) = self.dynamic_bearer_provider.as_deref() {
+            return match provider {
+                "azure" => {
+                    if jcode_base::auth::azure::has_configuration() {
+                        Ok(ProviderAuth::AzureEntra {
+                            label: "Azure OpenAI Entra ID".to_string(),
+                        })
+                    } else {
+                        anyhow::bail!(
+                            "Azure OpenAI is configured for Entra ID, but Azure settings are incomplete. Run `jcode login --provider azure`."
+                        )
+                    }
+                }
+                other => anyhow::bail!(
+                    "Unsupported JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER '{}'.",
+                    other
+                ),
+            };
+        }
+
+        if self.allow_no_auth {
+            if let Some(api_key) = self.api_key() {
+                return Ok(match self.auth_header_mode {
+                    AuthHeaderMode::AuthorizationBearer => ProviderAuth::AuthorizationBearer {
+                        token: api_key,
+                        label: self.key_name.clone(),
+                    },
+                    AuthHeaderMode::ApiKey => ProviderAuth::HeaderValue {
+                        header_name: self.auth_header_name.clone(),
+                        value: api_key,
+                        label: self.key_name.clone(),
+                    },
+                });
+            }
+            return Ok(ProviderAuth::None {
+                label: "local endpoint (no auth)".to_string(),
+            });
+        }
+
+        let api_key = self.api_key().ok_or_else(|| {
+            let path = jcode_base::storage::app_config_dir()
+                .map(|dir| dir.join(&self.env_file).display().to_string())
+                .unwrap_or_else(|_| self.env_file.clone());
+            anyhow::anyhow!("{} not found in environment or {}", self.key_name, path)
+        })?;
+
+        Ok(match self.auth_header_mode {
+            AuthHeaderMode::AuthorizationBearer => ProviderAuth::AuthorizationBearer {
+                token: api_key,
+                label: self.key_name.clone(),
+            },
+            AuthHeaderMode::ApiKey => ProviderAuth::HeaderValue {
+                header_name: self.auth_header_name.clone(),
+                value: api_key,
+                label: self.key_name.clone(),
+            },
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenRouterTransportState {
     /// Real OpenRouter BYOK. The provider implementation is both the runtime identity
@@ -1504,7 +1599,11 @@ impl OpenRouterProvider {
         let supports_provider_features = provider_features_enabled(&api_base);
         let supports_model_catalog = model_catalog_enabled();
         let send_openrouter_headers = supports_provider_features;
-        let auth: AuthResolver = Arc::new(Self::resolve_auth);
+        let auth_config = AuthConfig::from_env();
+        let auth: AuthResolver = Arc::new({
+            let auth_config = auth_config.clone();
+            move || auth_config.resolve()
+        });
         let auth_start = std::time::Instant::now();
         auth()?;
         jcode_base::logging::info(&format!(
@@ -1527,8 +1626,8 @@ impl OpenRouterProvider {
                 openai_compatible_profile_id_for_api_base(&api_base).map(ToString::to_string)
             });
         let builtin_azure = profile_id.as_deref() == Some("azure-openai")
-            && configured_api_key_name() == jcode_base::auth::azure::API_KEY_ENV
-            && configured_env_file_name() == jcode_base::auth::azure::ENV_FILE;
+            && auth_config.key_name == jcode_base::auth::azure::API_KEY_ENV
+            && auth_config.env_file == jcode_base::auth::azure::ENV_FILE;
         let static_context_limits = profile_id
             .as_deref()
             .and_then(openai_compatible_profile_by_id)
@@ -1603,7 +1702,7 @@ impl OpenRouterProvider {
         let max_tokens = Self::configured_max_tokens(profile_id.as_deref());
         let extra_body = Self::with_profile_default_extra_body(
             profile_id.as_deref(),
-            Self::resolve_extra_body(None, &configured_env_file_name()),
+            Self::resolve_extra_body(None, &auth_config.env_file),
         );
         jcode_base::logging::info(&format!(
             "[TIMING] openrouter_new: pre_struct={}ms",
@@ -2405,69 +2504,6 @@ impl OpenRouterProvider {
             return true;
         }
         Self::get_api_key().is_some()
-    }
-
-    fn resolve_auth() -> Result<ProviderAuth> {
-        if let Some(provider) = configured_dynamic_bearer_provider() {
-            return match provider.as_str() {
-                "azure" => {
-                    if jcode_base::auth::azure::has_configuration() {
-                        Ok(ProviderAuth::AzureEntra {
-                            label: "Azure OpenAI Entra ID".to_string(),
-                        })
-                    } else {
-                        anyhow::bail!(
-                            "Azure OpenAI is configured for Entra ID, but Azure settings are incomplete. Run `jcode login --provider azure`."
-                        )
-                    }
-                }
-                other => anyhow::bail!(
-                    "Unsupported JCODE_OPENROUTER_DYNAMIC_BEARER_PROVIDER '{}'.",
-                    other
-                ),
-            };
-        }
-
-        if configured_allow_no_auth() {
-            if let Some(api_key) = Self::get_api_key() {
-                let key_name = configured_api_key_name();
-                return Ok(match configured_auth_header_mode() {
-                    AuthHeaderMode::AuthorizationBearer => ProviderAuth::AuthorizationBearer {
-                        token: api_key,
-                        label: key_name,
-                    },
-                    AuthHeaderMode::ApiKey => ProviderAuth::HeaderValue {
-                        header_name: configured_auth_header_name(),
-                        value: api_key,
-                        label: key_name,
-                    },
-                });
-            }
-            return Ok(ProviderAuth::None {
-                label: "local endpoint (no auth)".to_string(),
-            });
-        }
-
-        let key_name = configured_api_key_name();
-        let api_key = Self::get_api_key().ok_or_else(|| {
-            let env_file = configured_env_file_name();
-            let path = jcode_base::storage::app_config_dir()
-                .map(|dir| dir.join(&env_file).display().to_string())
-                .unwrap_or_else(|_| env_file.clone());
-            anyhow::anyhow!("{} not found in environment or {}", key_name, path)
-        })?;
-
-        Ok(match configured_auth_header_mode() {
-            AuthHeaderMode::AuthorizationBearer => ProviderAuth::AuthorizationBearer {
-                token: api_key,
-                label: key_name,
-            },
-            AuthHeaderMode::ApiKey => ProviderAuth::HeaderValue {
-                header_name: configured_auth_header_name(),
-                value: api_key,
-                label: key_name,
-            },
-        })
     }
 
     /// Get API key from environment or config file

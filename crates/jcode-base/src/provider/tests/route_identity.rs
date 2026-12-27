@@ -68,3 +68,41 @@ fn stale_credential_route_fallback_follows_runtime_pin_or_drops_to_auto() {
         assert!(stale_credential_route_fallback("openrouter:z-ai/glm-5.2@Novita").is_none());
     });
 }
+
+/// The OpenRouter slot is shared by the aggregator, named profiles, built-in
+/// OpenAI-compatible profiles, Azure and Jcode Subscription. A cooldown on one
+/// endpoint must not skip the others.
+#[test]
+fn openrouter_slot_cooldowns_are_scoped_per_route() {
+    with_clean_provider_test_env(|| {
+        clear_provider_unavailable_for_account("openrouter");
+
+        models::record_provider_unavailable_for_account_label(
+            "openrouter",
+            Some("routerplus"),
+            "401 Unauthorized",
+        );
+        assert!(models::request_unavailability("openrouter", Some("routerplus")).is_some());
+        assert!(models::request_unavailability("openrouter", Some("openrouter")).is_none());
+        assert!(models::request_unavailability("openrouter", None).is_none());
+
+        // Re-authenticating the named profile clears only its own cooldown.
+        clear_provider_unavailable_for_account("routerplus");
+        assert!(models::request_unavailability("openrouter", Some("routerplus")).is_none());
+
+        models::record_provider_unavailable_for_account_label(
+            "openrouter",
+            Some("routerplus"),
+            "401 Unauthorized",
+        );
+        models::record_provider_unavailable_for_account_label(
+            "openrouter",
+            Some("jcode-subscription"),
+            "429 Too Many Requests",
+        );
+        // Logging into OpenRouter clears every route on the shared slot.
+        clear_provider_unavailable_for_account("openrouter");
+        assert!(models::request_unavailability("openrouter", Some("routerplus")).is_none());
+        assert!(models::request_unavailability("openrouter", Some("jcode-subscription")).is_none());
+    });
+}

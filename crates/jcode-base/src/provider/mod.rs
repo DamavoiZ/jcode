@@ -622,6 +622,7 @@ impl MultiProvider {
         for candidate in sequence {
             let label = Self::provider_label(candidate);
             let key = self.provider_runtime_cooldown_key(candidate);
+            let scope_label = self.provider_runtime_cooldown_label(candidate);
 
             if candidate != active {
                 // Account rotation may have exhausted the pool since the first
@@ -659,7 +660,7 @@ impl MultiProvider {
                 continue;
             }
 
-            let cached_unavailability = models::request_unavailability(key, None);
+            let cached_unavailability = models::request_unavailability(key, scope_label.as_deref());
             if let Some(reason) = cached_unavailability
                 .clone()
                 .or_else(|| self.provider_precheck_unavailable_reason(candidate))
@@ -679,7 +680,11 @@ impl MultiProvider {
                 }
                 notes.push(note);
                 if cached_unavailability.is_none() {
-                    record_provider_unavailable_for_account(key, &reason);
+                    record_provider_unavailable_for_account_label(
+                        key,
+                        scope_label.as_deref(),
+                        &reason,
+                    );
                 }
                 if candidate == active
                     && let Some(stream) = self
@@ -700,7 +705,11 @@ impl MultiProvider {
 
             match attempt {
                 Ok(stream) => {
-                    models::clear_provider_unavailability_after_request(key, None, attempt_started);
+                    models::clear_provider_unavailability_after_request(
+                        key,
+                        scope_label.as_deref(),
+                        attempt_started,
+                    );
                     self.record_provider_activity(candidate);
                     if candidate != active {
                         self.set_active_provider(candidate);
@@ -744,7 +753,11 @@ impl MultiProvider {
                     notes.push(format!("{}: {}", label, display_summary));
                     if decision.should_failover() {
                         if decision.should_mark_provider_unavailable() {
-                            record_provider_unavailable_for_account(key, &summary);
+                            record_provider_unavailable_for_account_label(
+                                key,
+                                scope_label.as_deref(),
+                                &summary,
+                            );
                         }
                         if candidate == active
                             && decision.should_try_another_account()

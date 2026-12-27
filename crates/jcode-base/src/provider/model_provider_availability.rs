@@ -141,7 +141,19 @@ pub(super) fn record_provider_unavailable_for_key(key: String, reason: &str) {
 }
 
 pub fn clear_provider_unavailable_for_account(provider: &str) {
+    let normalized = provider.trim().to_ascii_lowercase();
+    if normalized == "openrouter" {
+        clear_provider_for_key_prefix("openrouter::");
+        return;
+    }
     clear_provider_for_key(&current_provider_runtime_scope_key(provider));
+    // Named profiles and the Jcode subscription live on the shared OpenRouter
+    // slot but are scoped by their route identity.
+    let route_label = match normalized.as_str() {
+        "jcode" => "jcode-subscription",
+        other => other,
+    };
+    clear_provider_for_key(&provider_runtime_scope_key("openrouter", Some(route_label)));
 }
 
 /// Explicit login changes can invalidate both blockers. A probe, request or
@@ -151,6 +163,16 @@ fn clear_provider_for_key(key: &str) {
         && unavailable.remove(key).is_some()
     {
         crate::provider::bump_catalog_generation();
+    }
+}
+
+fn clear_provider_for_key_prefix(prefix: &str) {
+    if let Ok(mut unavailable) = ACCOUNT_RUNTIME_UNAVAILABLE_PROVIDERS.write() {
+        let before = unavailable.len();
+        unavailable.retain(|key, _| !key.starts_with(prefix));
+        if unavailable.len() != before {
+            crate::provider::bump_catalog_generation();
+        }
     }
 }
 

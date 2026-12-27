@@ -130,6 +130,17 @@ pub(super) fn provider_runtime_scope_key(provider: &str, account_label: Option<&
                 .filter(|label| !label.is_empty())
                 .unwrap_or_else(current_claude_account_scope)
         ),
+        // The OpenRouter slot is shared by the aggregator, named profiles,
+        // built-in OpenAI-compatible profiles, Azure and Jcode Subscription.
+        // Keep their cooldowns separate so one endpoint's failure does not
+        // skip the others.
+        "openrouter" => format!(
+            "openrouter::{}",
+            account_label
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+                .unwrap_or("global")
+        ),
         _ => format!("{}::global", normalized),
     }
 }

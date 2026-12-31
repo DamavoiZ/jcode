@@ -2947,14 +2947,24 @@
       "unwrap_or_default": 0
     },
     "crates/jcode-tui/src/tui/ui_messages.rs": {
-      "dot_ok": 8,
+      "dot_ok": 5,
       "let_underscore": 0,
-      "unwrap_or_default": 8
+      "unwrap_or_default": 7
+    },
+    "crates/jcode-tui/src/tui/ui_messages/background_tasks.rs": {
+      "dot_ok": 2,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
     },
     "crates/jcode-tui/src/tui/ui_messages/mcp_announcement.rs": {
       "dot_ok": 1,
       "let_underscore": 0,
       "unwrap_or_default": 0
+    },
+    "crates/jcode-tui/src/tui/ui_messages/swarm_notifications.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
+      "unwrap_or_default": 1
     },
     "crates/jcode-tui/src/tui/ui_onboarding.rs": {
       "dot_ok": 0,
